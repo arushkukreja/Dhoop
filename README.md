@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/icon.png" width="120" alt="OpenBand app icon" />
+<img src="docs/icon.png" width="120" alt="Dhoop app icon" />
 
-# OpenBand
+# Dhoop
 
 **A private, local-first iPhone app for a WHOOP strap you own.**
 Live heart rate, HRV, sleep, readiness and effort. No account, no cloud, no subscription.
@@ -128,4 +128,4 @@ Swift · SwiftUI · SwiftData · Core Bluetooth · Swift Charts · HealthKit · 
 - Bluetooth layer: [WhoopBLE](https://github.com/Asherlc/whoop-ble-swift) by Asher Cohen (MIT licence), vendored in `Packages/WhoopBLE`.
 - WHOOP 5.0 `GET_HELLO` protocol notes: [NOOP](https://github.com/ryanbr/noop/blob/main/docs/PROTOCOL_TRANSPORT.md).
 
-OpenBand is an independent project. WHOOP is a trademark of its respective owner.
+Dhoop is an independent project. WHOOP is a trademark of its respective owner.
