@@ -121,6 +121,9 @@ final class BandManager {
     /// Last time the WHOOP-specific realtime stream delivered a sample.
     private var lastProprietaryAt = Date.distantPast
     private var monitorTask: Task<Void, Never>?
+    private var lastSeenState: WhoopBleClientState?
+    private var stateSince = Date()
+    private var lastRetryAt = Date.distantPast
     private var context: ModelContext?
     private var minuteBucket: (start: Date, bpms: [Int], rr: [Double], turn: Double)?
     private var lastOrientationForTurn: Orientation?
@@ -432,13 +435,22 @@ final class BandManager {
                     } else {
                         if self.status == .streaming { self.status = .connecting }
                         self.adopted = false
-                        // Gave up (strap out of range at launch, Bluetooth was off, …): try again every 30 s.
-                        let idle = self.status == .disconnected || { if case .failed = self.status { return true } else { return false } }()
-                        if idle, state == .idle, self.wantsConnection, tick % 30 == 0 {
+                        // A pending connect can hang forever (seen after a background relaunch:
+                        // stuck on "Connecting…" for minutes while a fresh connect took <1 s).
+                        // If the library makes no progress, cancel and re-issue it.
+                        if state != self.lastSeenState { self.lastSeenState = state; self.stateSince = Date() }
+                        let retryable = state == .idle || state == .connecting || state == .discoveringServices || state == .subscribing
+                        let userBusy = self.status == .searching
+                        if self.wantsConnection, retryable, !userBusy,
+                           Date().timeIntervalSince(self.stateSince) > 20,
+                           Date().timeIntervalSince(self.lastRetryAt) > 20 {
+                            self.lastRetryAt = Date()
                             if let id = self.savedStrapID {
+                                print("[connect] no progress in state \(state) for 20 s, retrying")
                                 self.status = .connecting
+                                self.client.disconnect()
                                 self.client.resumeConnection(to: id)
-                            } else {
+                            } else if state == .idle {
                                 self.connect()
                             }
                         }

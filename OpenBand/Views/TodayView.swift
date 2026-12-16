@@ -33,6 +33,33 @@ enum Info {
     static let stress = "0–3 from your last 15 still minutes: heart rate above resting and HRV below last night's both raise it. Movement is ignored."
 }
 
+/// Shown when the strap isn't streaming and nothing has been recorded for a while, so a silent
+/// gap (app killed, strap out of range) is visible the same day instead of days later.
+private struct RecordingGapBanner: View {
+    @Environment(BandManager.self) private var band
+    let lastData: Date?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            if band.status != .streaming, !band.isDemo,
+               lastData.map({ context.date.timeIntervalSince($0) > 10 * 60 }) ?? true {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Not recording").font(.subheadline.weight(.semibold))
+                        Text((lastData.map { "Last data \($0.formatted(.relative(presentation: .named)))" } ?? "No data yet")
+                             + " · \(band.status.label)")
+                            .font(.footnote).foregroundStyle(Theme.text2)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+}
+
 struct TodayView: View {
     @Environment(BandManager.self) private var band
     @Query private var minutes: [MinuteSample]
@@ -73,6 +100,8 @@ struct TodayView: View {
             Page(title: "Today", subtitle: Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide))) {
                 StatusCluster()
             } content: {
+                RecordingGapBanner(lastData: [band.lastSampleAt, minutes.last?.start].compactMap { $0 }.max())
+
                 Hero(label: "Readiness", value: today.readiness.map(String.init) ?? "—",
                      unit: today.readiness == nil ? nil : "%",
                      sentence: sentence(today: today, base: base, nights: previous.compactMap(\.nightRMSSD).count, target: target)) {
