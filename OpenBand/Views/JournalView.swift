@@ -77,6 +77,34 @@ struct JournalView: View {
     }
 }
 
+struct JournalPrompt: Identifiable {
+    let day: Date
+    var id: Date { day }
+}
+
+/// Pop-up check-in for one day, opened after waking or from the journal notification.
+struct JournalPromptSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \JournalQuestion.order) private var questions: [JournalQuestion]
+    let day: Date
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                JournalDay(day: day, questions: questions.filter(\.active))
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 32)
+            }
+            .background(Theme.background)
+            .navigationTitle(day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+
 /// The questions for one day with Yes / No buttons and an optional note.
 private struct JournalDay: View {
     @Environment(\.modelContext) private var context

@@ -8,6 +8,7 @@ struct OpenBandApp: App {
 
     init() {
         Settings.register()
+        MainActor.assumeIsolated { Reminders.shared.start() }
         let manager = BandManager()
         _band = State(initialValue: manager)
         let schema = Schema([MinuteSample.self, HRVReading.self, Marker.self, DaySummary.self, ImportedWorkout.self, JournalQuestion.self, JournalAnswer.self])
@@ -45,6 +46,8 @@ struct OpenBandApp: App {
 
 struct RootView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    @Bindable private var reminders = Reminders.shared
     @AppStorage(Settings.askedAgeKey) private var askedAge = false
     @AppStorage(RootTab.key) private var tab = RootTab.today.rawValue
     @AppStorage(Settings.ageKey) private var age = 0
@@ -61,6 +64,16 @@ struct RootView: View {
             DeviceView().tabItem { Label("Band", systemImage: "applewatch.radiowaves.left.and.right") }.tag(RootTab.band.rawValue)
         }
         .onAppear { if tab == RootTab.sleep.rawValue { tab = RootTab.today.rawValue } }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, askedAge else { return }
+            await reminders.requestPermission()
+            reminders.checkJournal(context)
+        }
+        .sheet(item: Binding(get: { reminders.journalDay.map(JournalPrompt.init) },
+                             set: { reminders.journalDay = $0?.day })) { prompt in
+            JournalPromptSheet(day: prompt.day)
+                .onAppear { reminders.journalShown() }
+        }
         .task {
             // WHOOP export files copied into Files › On My iPhone › Dhoop are picked up here.
             HistoryImport.importInbox(context: context)

@@ -303,6 +303,9 @@ final class BandManager {
             print("[hello] battery=\(h.batteryPercent.map { "\($0)%" } ?? "-") firmware=\(h.firmwareVersion) status=\(h.preparationStatus)")
             clockOffset = h.strapClock.timeIntervalSinceNow
             helloError = nil
+            if !isDemo, let percent = h.batteryPercent {
+                Reminders.shared.batteryChanged(percent: Double(percent), charging: info?.isCharging)
+            }
         } catch {
             helloError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             print("[hello] failed: \(helloError ?? "")")
@@ -457,6 +460,7 @@ final class BandManager {
                     }
                     self.info = self.client.deviceInformation
                     if tick % 300 == 0 { await self.refreshHello() } // every ~5 minutes
+                    if tick % 60 == 0, let context = self.context { Reminders.shared.checkJournal(context) }
                 }
                 self.flushMinuteIfStale()
             }
