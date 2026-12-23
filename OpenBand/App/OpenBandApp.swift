@@ -8,6 +8,7 @@ struct OpenBandApp: App {
 
     init() {
         Settings.register()
+        Settings.removeFutureSleep()
         MainActor.assumeIsolated { Reminders.shared.start() }
         let manager = BandManager()
         _band = State(initialValue: manager)
@@ -79,14 +80,27 @@ struct RootView: View {
             HistoryImport.importInbox(context: context)
         }
         .task(id: "\(age)-\(maxOverride)-\(sleepNeed)-\(overrideRevision)") {
-            // Builds a summary for each finished day (sleep, readiness, effort) that Trends and baselines read.
-            Analysis.refreshSummaries(context, maxHR: Settings.maxHR(age: age, seen: maxSeen, override: maxOverride), baselineNeed: sleepNeed)
+            refreshSummaries()
+        }
+        // The app stays alive for days while recording, so launch alone isn't enough:
+        // also pick up finished days whenever it is opened and when the date changes.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshSummaries() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            refreshSummaries()
         }
         .sheet(isPresented: Binding(get: { !askedAge }, set: { if !$0 { askedAge = true } })) {
             AgeSheet()
                 .presentationDetents([.medium])
                 .presentationBackground(Theme.card)
         }
+    }
+
+    /// Builds a summary for each finished day (sleep, readiness, effort) that Trends and baselines read.
+    /// Days that already have one are skipped, so calling this often is cheap.
+    private func refreshSummaries() {
+        Analysis.refreshSummaries(context, maxHR: Settings.maxHR(age: age, seen: maxSeen, override: maxOverride), baselineNeed: sleepNeed)
     }
 }
 

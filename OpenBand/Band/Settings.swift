@@ -42,6 +42,54 @@ enum Settings {
         UserDefaults.standard.set(UserDefaults.standard.integer(forKey: sleepOverrideRevisionKey) + 1, forKey: sleepOverrideRevisionKey)
     }
 
+    /// Older versions let a night be saved before it happened. Those can't be real, so drop them.
+    static func removeFutureSleep(now: Date = .now) {
+        let all = UserDefaults.standard.dictionary(forKey: sleepOverridesKey) as? [String: [Double]] ?? [:]
+        let past = all.filter { ($0.value.last ?? 0) <= now.timeIntervalSince1970 }
+        if past.count != all.count { UserDefaults.standard.set(past, forKey: sleepOverridesKey) }
+    }
+
+    // MARK: Naps
+
+    static let napsKey = "naps"
+    static let dismissedNapsKey = "dismissedNaps"
+
+    struct Nap: Hashable, Identifiable {
+        let start: Date
+        let end: Date
+        var id: Date { start }
+        var minutes: Int { Int(end.timeIntervalSince(start) / 60) }
+        func overlaps(_ s: Date, _ e: Date) -> Bool { start < e && s < end }
+    }
+
+    private static func windows(_ key: String) -> [Nap] {
+        (UserDefaults.standard.array(forKey: key) as? [[Double]] ?? [])
+            .filter { $0.count == 2 && $0[1] > $0[0] }
+            .map { Nap(start: Date(timeIntervalSince1970: $0[0]), end: Date(timeIntervalSince1970: $0[1])) }
+            .sorted { $0.start < $1.start }
+    }
+
+    private static func store(_ naps: [Nap], _ key: String) {
+        let d = UserDefaults.standard
+        d.set(naps.map { [$0.start.timeIntervalSince1970, $0.end.timeIntervalSince1970] }, forKey: key)
+        d.set(d.integer(forKey: sleepOverrideRevisionKey) + 1, forKey: sleepOverrideRevisionKey)
+    }
+
+    /// Naps the user added or confirmed, oldest first. Kept apart from night sleep.
+    static var naps: [Nap] { windows(napsKey) }
+    static var dismissedNaps: [Nap] { windows(dismissedNapsKey) }
+
+    /// Naps from today and the `days` before it, newest first.
+    static func naps(lastDays days: Int, now: Date = .now) -> [Nap] {
+        let from = Calendar.current.date(byAdding: .day, value: -days, to: Calendar.current.startOfDay(for: now))!
+        return naps.filter { $0.start >= from }.reversed()
+    }
+
+    static func addNap(_ nap: Nap, replacing old: Nap? = nil) { store(naps.filter { $0 != old } + [nap], napsKey) }
+    static func removeNap(_ nap: Nap) { store(naps.filter { $0 != nap }, napsKey) }
+    /// "Not a nap": the same stretch isn't suggested again.
+    static func dismissNap(_ nap: Nap) { store(dismissedNaps.suffix(50) + [nap], dismissedNapsKey) }
+
     static func register() {
         UserDefaults.standard.register(defaults: [
             motionKey: true,

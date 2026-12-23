@@ -18,6 +18,7 @@ final class Reminders: NSObject {
 
     private static let batteryNotifiedKey = "batteryNotifiedLevel"
     private static let batteryWaitingKey = "batteryWaitingReading"
+    private static let chargedNotifiedKey = "batteryChargedNotified"
     private static let journalPromptedKey = "journalPromptedDay"
     private static let journalShownKey = "journalShownDay"
     /// Used when no wake-up could be detected (app closed overnight, strap flat).
@@ -35,6 +36,16 @@ final class Reminders: NSObject {
     /// One alert each at 20, 10 and 5%, again after the strap has been charged.
     /// `charging` is nil until the strap has said whether it is on the charger.
     func batteryChanged(percent: Double, charging: Bool?, now: Date = .now) {
+        let charged = Self.chargedStep(percent: percent, charging: charging,
+                                       notified: defaults.object(forKey: Self.chargedNotifiedKey) as? Bool)
+        defaults.set(charged.notified, forKey: Self.chargedNotifiedKey)
+        if charged.alert {
+            let content = UNMutableNotificationContent()
+            content.title = "Strap charged"
+            content.body = "Battery is at 100%. Put it back on to keep recording."
+            content.sound = .default
+            center.add(UNNotificationRequest(identifier: "battery-full", content: content, trigger: nil))
+        }
         let waiting = (defaults.object(forKey: Self.batteryWaitingKey) as? [Double]).flatMap {
             $0.count == 2 ? BatteryReading(percent: $0[0], at: Date(timeIntervalSince1970: $0[1])) : nil
         }
@@ -48,6 +59,13 @@ final class Reminders: NSObject {
         content.body = "Battery is at \(Int(percent))%."
         content.sound = .default
         center.add(UNNotificationRequest(identifier: "battery", content: content, trigger: nil))
+    }
+
+    /// One alert on reaching 100%, armed again once the strap drops below 95%.
+    /// `notified` is nil before the first reading; a strap already full then only alerts if it is on the charger.
+    nonisolated static func chargedStep(percent: Double, charging: Bool?, notified: Bool?) -> (notified: Bool, alert: Bool) {
+        if percent >= 100 { return (true, notified == false || (notified == nil && charging == true)) }
+        return (percent < 95 ? false : notified ?? false, false)
     }
 
     struct BatteryReading {
@@ -87,7 +105,9 @@ final class Reminders: NSObject {
             let from = today.addingTimeInterval(-6 * 3600)
             let minutes = (try? context.fetch(FetchDescriptor<MinuteSample>(
                 predicate: #Predicate { $0.start >= from }, sortBy: [SortDescriptor(\.start)]))) ?? []
-            let sleep = Analysis.sleep(endingOn: now, minutes: minutes)
+            let days = (try? context.fetch(FetchDescriptor<DaySummary>(
+                predicate: #Predicate { $0.day < today }, sortBy: [SortDescriptor(\.day)]))) ?? []
+            let sleep = Analysis.sleep(endingOn: now, minutes: minutes, usualHR: Analysis.usualSleepHR(days), now: now)
             // Awake for 20 minutes after at least 3 hours asleep, so a trip to the bathroom doesn't count.
             let woke = hour < 18 && sleep.map { $0.asleepMinutes >= 180 && now.timeIntervalSince($0.end) >= 20 * 60 } == true
             if woke {

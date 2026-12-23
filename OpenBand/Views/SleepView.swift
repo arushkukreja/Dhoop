@@ -8,6 +8,8 @@ struct SleepPage: View {
     @Query private var minutes: [MinuteSample]
     @Query(sort: \DaySummary.day) private var days: [DaySummary]
     @AppStorage(Settings.sleepNeedKey) private var baselineNeed = 8 * 60
+    @AppStorage(Settings.sleepOverrideRevisionKey) private var overrideRevision = 0
+    @State private var sleepEntry: SleepEntry?
 
     init() {
         let from = Calendar.current.startOfDay(for: .now).addingTimeInterval(-6 * 3600)
@@ -15,9 +17,10 @@ struct SleepPage: View {
     }
 
     var body: some View {
+        let _ = overrideRevision // redraw when sleep or nap times change
         let todayStart = Calendar.current.startOfDay(for: .now)
         let previous = days.filter { $0.day < todayStart }
-        let sleep = Analysis.sleep(endingOn: .now, minutes: minutes)
+        let sleep = Analysis.sleep(endingOn: .now, minutes: minutes, usualHR: Analysis.usualSleepHR(previous))
         let need = Analysis.sleepNeed(baseline: baselineNeed, previous: previous.last)
         let base = Baseline(previous)
         let recent = Array(previous.suffix(6))
@@ -80,6 +83,8 @@ struct SleepPage: View {
                     Hero(label: "Time asleep", value: "—", sentence: Text("No sleep recorded last night."))
                 }
 
+                NapsSection(naps: Settings.naps(lastDays: 14), possible: []) { sleepEntry = $0 }
+
                 AlarmSection()
 
                 HelpLink(title: "About sleep", focus: Metric.sleep.rawValue).padding(.top, 26)
@@ -91,6 +96,11 @@ struct SleepPage: View {
         .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.background, for: .navigationBar)
+        .sheet(item: $sleepEntry) { entry in
+            SleepTimesSheet(entry: entry)
+                .presentationDetents([.height(500), .large])
+                .presentationBackground(Theme.card)
+        }
     }
 
     private func spark(_ values: [Double?], _ now: Double?) -> [Double] { (values + [now]).compactMap { $0 } }

@@ -69,7 +69,7 @@ struct TodayView: View {
     @AppStorage(Settings.maxHROverrideKey) private var maxOverride = 0
     @AppStorage(Settings.sleepNeedKey) private var baselineNeed = 8 * 60
     @AppStorage(Settings.sleepOverrideRevisionKey) private var overrideRevision = 0
-    @State private var editingSleep = false
+    @State private var sleepEntry: SleepEntry?
 
     init() {
         // Last night's sleep starts the evening before.
@@ -90,10 +90,16 @@ struct TodayView: View {
         // No sleep recorded for last night: show the most recent recorded day's value, labelled with its day.
         let rhrDay = today.restingHR == nil ? previous.last { $0.restingHR != nil } : nil
         let respDay = today.respiratoryRate == nil ? previous.last { $0.respiratoryRate != nil } : nil
+        let _ = overrideRevision // redraw when sleep or nap times change
         let manualSleep = Settings.sleepOverride(for: .now) != nil
         let week = Array(previous.suffix(6)) + [today]
         let target = Analysis.effortTarget(readiness: today.readiness)
-        let lastNight = Analysis.sleep(endingOn: .now, minutes: minutes)
+        let usualHR = Analysis.usualSleepHR(previous)
+        let lastNight = Analysis.sleep(endingOn: .now, minutes: minutes, usualHR: usualHR)
+        let naps = Settings.naps(lastDays: 1) // yesterday too, for one that ran past midnight
+        let ruledOut = Settings.naps + Settings.dismissedNaps
+        let possibleNaps = Analysis.possibleNaps(on: .now, minutes: todayMinutes, usualHR: usualHR, night: lastNight)
+            .filter { p in !ruledOut.contains { $0.overlaps(p.start, p.end) } }
         let need = Analysis.sleepNeed(baseline: baselineNeed, previous: previous.last).total
 
         TabRoot {
@@ -112,7 +118,7 @@ struct TodayView: View {
                     NavigationLink { SleepPage() } label: {
                         SleepCard(sleep: lastNight, need: need, week: week.map { ($0.day, $0.sleepMinutes) })
                     }
-                    Button { editingSleep = true } label: {
+                    Button { sleepEntry = .night(lastNight) } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "moon.zzz")
                             Text(manualSleep ? "Sleep times set by you · edit" : "Edit sleep and wake times")
@@ -141,6 +147,8 @@ struct TodayView: View {
                 }
                 .buttonStyle(.plain)
 
+                NapsSection(naps: naps, possible: possibleNaps) { sleepEntry = $0 }
+
                 SectionBlock(title: "So far today") {
                     NavigationLink(value: Metric.effort) {
                         GaugeRow(name: "Effort", value: Format.one(today.effortScore ?? 0), unit: "of 21",
@@ -163,9 +171,9 @@ struct TodayView: View {
 
                 EffortSections(minutes: todayMinutes, maxHR: maxHR)
             }
-            .sheet(isPresented: $editingSleep) {
-                SleepTimesSheet(day: .now, detected: lastNight)
-                    .presentationDetents([.medium])
+            .sheet(item: $sleepEntry) { entry in
+                SleepTimesSheet(entry: entry)
+                    .presentationDetents([.height(500), .large])
                     .presentationBackground(Theme.card)
             }
         }

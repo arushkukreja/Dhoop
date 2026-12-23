@@ -31,7 +31,9 @@ enum FAQ {
         ]),
         ("Sleep", [
             FAQEntry(id: Metric.sleep.rawValue, question: "How is sleep measured?",
-                     answer: "From the strap's motion sensor and heart rate. Sleep needs both little movement and a heart rate near the night's low. Still and restless minutes count as asleep; awake minutes don't. Keep the motion sensor on in Band."),
+                     answer: "From the strap's motion sensor and heart rate. Night sleep is a stretch of at least 2 hours, mostly between midnight and 10 AM, with a heart rate near your usual sleeping rate. Still and restless minutes count as asleep; awake minutes don't. Without motion data it relies on heart rate alone, so times are approximate. You can correct them on Today."),
+            FAQEntry(id: "naps", question: "How do naps work?",
+                     answer: "Naps are listed separately and don't change your night's sleep, resting heart rate or readiness. Dhoop may ask if a stretch was a nap when your heart rate drops to its sleeping level in the daytime; it only counts if you say yes. You can also add one yourself."),
             FAQEntry(id: "stages", question: "What are Still, Restless and Awake?",
                      answer: "Still: lying quietly, usually your deepest sleep. Restless: asleep but moving a little. Awake: moving or with a raised heart rate. These aren't the deep/REM stages a lab measures; the strap can't see brain waves."),
             FAQEntry(id: "need", question: "How is sleep need worked out?",

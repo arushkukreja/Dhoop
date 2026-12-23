@@ -7,7 +7,7 @@ import SwiftData
 /// overnight HRV, respiratory rate, sleep need / performance / efficiency / consistency,
 /// disturbances, strain 0–21, heart-rate zones 0–5). The formulas are OpenBand's own.
 enum Analysis {
-    static let summaryVersion = 5
+    static let summaryVersion = 6
 
     // MARK: Motion state
 
@@ -44,8 +44,25 @@ enum Analysis {
         var efficiency: Int { inBedMinutes > 0 ? Int((Double(asleepMinutes) / Double(inBedMinutes) * 100).rounded()) : 0 }
     }
 
+    /// Your typical heart rate while asleep, from recent nights. Separates sleeping from sitting still.
+    static func usualSleepHR(_ previous: [DaySummary]) -> Double? {
+        let recent = previous.suffix(30).compactMap(\.restingHR).suffix(14)
+        return recent.count >= 3 ? percentile(Array(recent), 0.5) : nil
+    }
+
+    /// Heart rate with short spikes removed: the median of the minutes within 7 either side.
+    private static func smoothedHR(_ minutes: [MinuteSample]) -> [Double] {
+        minutes.indices.map { i in
+            let near = minutes[max(0, i - 7)...min(minutes.count - 1, i + 7)]
+                .filter { abs($0.start.timeIntervalSince(minutes[i].start)) <= 7 * 60 }
+            return percentile(near.map(\.avgHR), 0.5)
+        }
+    }
+
     /// Finds the main sleep in the night ending on `day` (6 PM the evening before to 2 PM).
-    static func sleep(endingOn day: Date, minutes all: [MinuteSample]) -> Sleep? {
+    /// `usualHR` is the typical sleeping heart rate: without it a quiet evening looks like sleep,
+    /// because it is only compared with itself.
+    static func sleep(endingOn day: Date, minutes all: [MinuteSample], usualHR: Double? = nil, now: Date = .now) -> Sleep? {
         let dayStart = Calendar.current.startOfDay(for: day)
         let from = dayStart.addingTimeInterval(-6 * 3600)
         let to = dayStart.addingTimeInterval(14 * 3600)
@@ -60,10 +77,16 @@ enum Analysis {
                          restingHR: nil, hrv: nil, respiratoryRate: nil, timeline: [], heart: [])
         }
         guard minutes.count >= (manual == nil ? 60 : 6) else { return timeOnly() }
-        let quiet = percentile(minutes.map(\.avgHR), 0.25)
+        let low = percentile(minutes.map(\.avgHR), 0.25)
+        let quiet = manual == nil ? min(low, usualHR.map { $0 + 5 } ?? low) : low
         let states = minutes.map { state(of: $0, quietHR: quiet) }
-        // Sleep needs both little movement and a heart rate near the night's low.
-        let candidate = zip(minutes, states).map { m, s in s != .awake && m.avgHR <= quiet + 10 }
+        // Sleep needs both little movement and a heart rate near the night's low. Minutes without
+        // motion data only have heart rate to go on, so they get a tighter limit on a smoothed rate.
+        let smooth = smoothedHR(minutes)
+        let candidate = minutes.indices.map { i in
+            guard states[i] != .awake else { return false }
+            return minutes[i].stillSeconds != nil ? minutes[i].avgHR <= quiet + 10 : smooth[i] <= quiet + 8
+        }
 
         // A window the user set by hand replaces detection.
         var manualRange: (Int, Int)?
@@ -92,16 +115,17 @@ enum Analysis {
         if manualRange == nil {
             while a < b - 10, stillCount(a...(a + 9)) < 8 { a += 1 }
             while b > a + 10, stillCount((b - 9)...b) < 8 { b -= 1 }
-            guard minutes[b].start.timeIntervalSince(minutes[a].start) >= 60 * 60 else { return nil }
+            guard isNight(minutes[a...b], dayStart: dayStart, usualHR: usualHR, now: now) else { return nil }
         }
 
         let window = Array(minutes[a...b])
         let windowStates = Array(states[a...b])
-        let start = window.first!.start
-        let end = window.last!.start.addingTimeInterval(60)
+        // Times entered by hand are kept exactly, even if the strap only recorded part of them.
+        let start = manual?.start ?? window.first!.start
+        let end = manual?.end ?? window.last!.start.addingTimeInterval(60)
         let inBed = Int(end.timeIntervalSince(start) / 60)
         let awake = windowStates.filter { $0 == .awake }.count
-        let asleep = windowStates.count - awake
+        let asleep = (manual == nil ? windowStates.count : inBed) - awake
         let still = windowStates.filter { $0 == .still }.count
 
         var byMinute: [Date: MinuteState] = [:]
@@ -143,6 +167,48 @@ enum Analysis {
             timeline: timeline,
             heart: window.map { ($0.start, $0.avgHR) }
         )
+    }
+
+    /// A quiet stretch only counts as the night's sleep if it is long, overnight and near the usual sleeping rate.
+    private static func isNight(_ m: ArraySlice<MinuteSample>, dayStart: Date, usualHR: Double?, now: Date) -> Bool {
+        guard let start = m.first?.start, let end = m.last?.start, end.timeIntervalSince(start) >= 2 * 3600 else { return false }
+        // At least 90 minutes between midnight and 10 AM: an evening on the sofa has none.
+        let overnight = min(end, dayStart.addingTimeInterval(10 * 3600)).timeIntervalSince(max(start, dayStart))
+        guard overnight >= 90 * 60 else { return false }
+        if let usualHR, m.map(\.avgHR).reduce(0, +) / Double(m.count) > usualHR + 9 { return false }
+        // Still going in the small hours: too early to call it a night.
+        if now < dayStart.addingTimeInterval(4 * 3600), now.timeIntervalSince(end) < 20 * 60 { return false }
+        return true
+    }
+
+    // MARK: Naps
+
+    /// Daytime stretches that look like a nap. Heart rate alone can't be sure, so these are only ever
+    /// suggested; a nap counts once the user confirms it. Needs the usual sleeping rate to compare with.
+    static func possibleNaps(on day: Date, minutes all: [MinuteSample], usualHR: Double?, night: Sleep?, now: Date = .now) -> [Settings.Nap] {
+        guard let usualHR else { return [] }
+        let dayStart = Calendar.current.startOfDay(for: day)
+        let minutes = all.filter { $0.start >= dayStart && $0.start < dayStart.addingTimeInterval(86_400) }
+        let smooth = smoothedHR(minutes)
+        var runs: [(Int, Int)] = []
+        for i in minutes.indices where smooth[i] <= usualHR + 2 && state(of: minutes[i], quietHR: usualHR) != .awake {
+            if let last = runs.last, minutes[i].start.timeIntervalSince(minutes[last.1].start) <= 5 * 60 { runs[runs.count - 1].1 = i }
+            else { runs.append((i, i)) }
+        }
+        return runs.compactMap { a, b in
+            let start = minutes[a].start, end = minutes[b].start.addingTimeInterval(60)
+            let length = end.timeIntervalSince(start)
+            guard length >= 25 * 60, length <= 4 * 3600,
+                  start >= dayStart.addingTimeInterval(9 * 3600), start < dayStart.addingTimeInterval(21 * 3600),
+                  now.timeIntervalSince(end) >= 15 * 60 else { return nil }
+            // Lying in after waking isn't a nap.
+            if let night, start < night.end.addingTimeInterval(3600), end > night.start { return nil }
+            // Falling asleep drops the heart rate; sitting quietly all afternoon doesn't.
+            let before = minutes.filter { $0.start >= start.addingTimeInterval(-75 * 60) && $0.start < start.addingTimeInterval(-10 * 60) }.map(\.avgHR)
+            let during = minutes[a...b].map(\.avgHR)
+            guard before.count >= 20, percentile(before, 0.5) - percentile(during, 0.5) >= 8 else { return nil }
+            return Settings.Nap(start: start, end: end)
+        }
     }
 
     /// Breaths per minute from one minute of R-R intervals: heart rate speeds up on each
@@ -323,7 +389,7 @@ enum Analysis {
         let start = Calendar.current.startOfDay(for: day)
         let end = start.addingTimeInterval(86_400)
         let dayMinutes = all.filter { $0.start >= start && $0.start < end }
-        let sleep = sleep(endingOn: day, minutes: all)
+        let sleep = sleep(endingOn: day, minutes: all, usualHR: usualSleepHR(previous))
         let zones = zones(dayMinutes, maxHR: maxHR)
         let s = DaySummary(
             day: start,
@@ -373,7 +439,7 @@ enum Analysis {
                 predicate: #Predicate { $0.start >= from && $0.start < to },
                 sortBy: [SortDescriptor(\.start)]
             ))) ?? []
-            guard !mins.isEmpty else { continue }
+            guard !mins.isEmpty || Settings.sleepOverride(for: day) != nil else { continue }
             let previous = byDay.values.filter { $0.day < day }.sorted { $0.day < $1.day }
             let s = summary(for: day, minutes: mins, previous: previous, maxHR: maxHR, baselineNeed: baselineNeed)
             context.insert(s)
