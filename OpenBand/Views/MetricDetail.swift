@@ -113,6 +113,7 @@ func trendPoints(_ metric: Metric, days: [DaySummary], range: TrendRange, extra:
 struct TrendChart: View {
     let metric: Metric
     let points: [(Date, Double)]
+    let range: TrendRange
     var height: CGFloat = 150
     @State private var rawSelection: Date?
 
@@ -121,9 +122,31 @@ struct TrendChart: View {
         return points.min { abs($0.0.timeIntervalSince(raw)) < abs($1.0.timeIntervalSince(raw)) }
     }
 
+    /// The 1-year range shows weekly averages; every other range shows single days.
+    private var weekly: Bool { range == .year }
+
+    /// The whole range, so days without data keep their place.
+    private var xDomain: ClosedRange<Date> {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: .now)
+        let start = cal.date(byAdding: .day, value: -range.rawValue, to: today)!
+        let end = cal.date(byAdding: .day, value: 1, to: today)!
+        return min(start, points.first?.0 ?? start)...end
+    }
+
+    /// Points numbered by unbroken stretch: a line isn't drawn across more than two missing days (or weeks).
+    private var runs: [(run: Int, date: Date, value: Double, alone: Bool)] {
+        let limit = Double(weekly ? 21 : 3) * 86_400 + 7200 // two hours spare for clock changes
+        var ids: [Int] = []
+        for i in points.indices {
+            ids.append(i == 0 ? 0 : ids[i - 1] + (points[i].0.timeIntervalSince(points[i - 1].0) > limit ? 1 : 0))
+        }
+        let sizes = Dictionary(ids.map { ($0, 1) }, uniquingKeysWith: +)
+        return points.indices.map { (ids[$0], points[$0].0, points[$0].1, sizes[ids[$0]] == 1) }
+    }
+
     var body: some View {
-        // Points a week or more apart are weekly averages (the 1-year range).
-        let weekly = points.count > 1 && points[1].0.timeIntervalSince(points[0].0) >= 6 * 86_400
+        let runs = runs
         let values = points.map(\.1)
         let avg = values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
         let sd = values.count > 2 ? (values.map { ($0 - avg!) * ($0 - avg!) }.reduce(0, +) / Double(values.count - 1)).squareRoot() : 0
@@ -161,28 +184,33 @@ struct TrendChart: View {
                             .foregroundStyle(Theme.text2)
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     }
-                    ForEach(points, id: \.0) { p in
-                        let isPicked = picked?.0 == p.0
-                        let isLast = p.0 == points.last?.0
+                    ForEach(runs, id: \.date) { p in
+                        let isPicked = picked?.0 == p.date
+                        let isLast = p.date == points.last?.0
                         if metric.bars {
-                            BarMark(x: .value("Day", p.0, unit: weekly ? .weekOfYear : .day), y: .value(metric.title, p.1))
+                            BarMark(x: .value("Day", p.date, unit: weekly ? .weekOfYear : .day), y: .value(metric.title, p.value))
                                 .foregroundStyle(picked == nil ? (isLast ? Theme.accent : Theme.chartIdle) : (isPicked ? Theme.accent : Theme.mute))
                                 .cornerRadius(2)
                         } else {
-                            LineMark(x: .value("Day", p.0), y: .value(metric.title, p.1))
+                            LineMark(x: .value("Day", p.date), y: .value(metric.title, p.value), series: .value("S", "run\(p.run)"))
                                 .interpolationMethod(.linear)
                                 .foregroundStyle(picked == nil ? Theme.line : Theme.chartDull)
                                 .lineStyle(StrokeStyle(lineWidth: 1.6))
                             if isPicked || (picked == nil && isLast) {
-                                PointMark(x: .value("Day", p.0), y: .value(metric.title, p.1))
+                                PointMark(x: .value("Day", p.date), y: .value(metric.title, p.value))
                                     .foregroundStyle(Theme.accent)
                                     .symbolSize(60)
+                            } else if p.alone {
+                                // A single day with nothing either side has no line to show it.
+                                PointMark(x: .value("Day", p.date), y: .value(metric.title, p.value))
+                                    .foregroundStyle(picked == nil ? Theme.line : Theme.chartDull)
+                                    .symbolSize(14)
                             }
                         }
                     }
-                    if let picked, !metric.bars, let pi = points.firstIndex(where: { $0.0 == picked.0 }) {
-                        ForEach(Array(points[max(0, pi - 3)...min(points.count - 1, pi + 3)]), id: \.0) { p in
-                            LineMark(x: .value("Day", p.0), y: .value(metric.title, p.1), series: .value("S", "hi"))
+                    if let picked, !metric.bars, let pi = runs.firstIndex(where: { $0.date == picked.0 }) {
+                        ForEach(runs[max(0, pi - 3)...min(runs.count - 1, pi + 3)].filter { $0.run == runs[pi].run }, id: \.date) { p in
+                            LineMark(x: .value("Day", p.date), y: .value(metric.title, p.value), series: .value("S", "hi"))
                                 .interpolationMethod(.linear)
                                 .foregroundStyle(Color.white)
                                 .lineStyle(StrokeStyle(lineWidth: 2.4))
@@ -195,6 +223,7 @@ struct TrendChart: View {
                     }
                 }
                 .chartXSelection(value: $rawSelection)
+                .chartXScale(domain: xDomain)
                 .chartYScale(domain: metric.bars ? 0...(hi + pad) : (lo - pad)...(hi + pad))
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
@@ -259,7 +288,7 @@ struct MetricDetail: View {
                 }
 
                 RangePicker(range: $range).padding(.top, 22)
-                TrendChart(metric: metric, points: points, height: 160)
+                TrendChart(metric: metric, points: points, range: range, height: 160)
 
                 HelpLink(title: "About \(metric == .hrv ? "HRV" : metric.title.lowercased())", focus: metric.rawValue)
                     .padding(.top, 22)

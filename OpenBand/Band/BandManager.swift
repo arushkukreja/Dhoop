@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftData
+import UIKit
 import WhoopBLE
 
 struct HeartPoint: Identifiable, Equatable {
@@ -220,6 +221,57 @@ final class BandManager {
         startStandardHeartRateConsumer()
         startMonitor()
         client.resumeConnection(to: id)
+        stayAwake()
+    }
+
+    // MARK: Recovery
+
+    private var wakeTask: UIBackgroundTaskIdentifier = .invalid
+    private let startedAt = Date()
+    private var chargingWhenArmed = false
+
+    /// Asks iOS for up to ~30 s before pausing the app, so a reconnect started in the background can
+    /// finish. Paused halfway, it stays stuck until the app is opened. Ends once data is streaming.
+    private func stayAwake() {
+        guard wakeTask == .invalid else { return }
+        wakeTask = UIApplication.shared.beginBackgroundTask(withName: "strap-reconnect") { [weak self] in
+            MainActor.assumeIsolated { self?.allowSleep() }
+        }
+    }
+
+    private func allowSleep() {
+        guard wakeTask != .invalid else { return }
+        let id = wakeTask
+        wakeTask = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    /// Seconds since the strap last sent a heart rate (or since launch, if it hasn't yet).
+    private var silence: TimeInterval { Date().timeIntervalSince(lastSampleAt ?? startedAt) }
+
+    /// Starts a fresh connection when nothing has arrived for `limit` seconds, whatever the current
+    /// connection claims. Safe to call often: it leaves a working or just-started connection alone.
+    func reconnectIfSilent(limit: TimeInterval = 120) {
+        guard !isDemo, wantsConnection, status != .searching, silence > limit,
+              Date().timeIntervalSince(lastRetryAt) > 20, Date().timeIntervalSince(startedAt) > 20 else { return }
+        guard let id = savedStrapID else { connect(); return }
+        print("[connect] nothing received for \(Int(silence)) s in state \(client.state), reconnecting")
+        lastRetryAt = Date()
+        adopted = false
+        status = .connecting
+        stayAwake()
+        client.disconnect()
+        client.resumeConnection(to: id)
+    }
+
+    /// Run by iOS every so often while the app is in the background.
+    func backgroundCheck() async {
+        // Launched just for this check: resume() is already connecting, so only wait for data.
+        if lastSampleAt != nil { reconnectIfSilent() }
+        for _ in 0..<20 {
+            if Task.isCancelled || lastSampleAt.map({ Date().timeIntervalSince($0) < 20 }) == true { return }
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     /// Finishes setting up a connection that the library established by itself (resume, restore, reconnect).
@@ -277,6 +329,8 @@ final class BandManager {
 
     func disconnect() {
         UserDefaults.standard.set(false, forKey: Settings.wantsConnectionKey)
+        Reminders.shared.stoppedOnPurpose()
+        allowSleep()
         adopted = false
         stopDemo()
         monitorTask?.cancel()
@@ -433,11 +487,19 @@ final class BandManager {
                 if !self.isDemo {
                     let state = self.client.state
                     if state == .streaming || state == .ready {
+                        self.allowSleep()
+                        // Connected but silent: the link may be dead. A strap that is just off the
+                        // wrist looks the same, so don't try more than every 10 minutes.
+                        if Date().timeIntervalSince(self.lastRetryAt) > 600 { self.reconnectIfSilent(limit: 300) }
+                        // No heart rate is expected on the charger, so give that longer before alerting.
+                        if self.isCharging != self.chargingWhenArmed { self.armStoppedAlert() }
                         if self.status != .streaming { self.status = .streaming }
                         if self.wantsConnection, !self.adopted { await self.adoptConnection() }
                     } else {
                         if self.status == .streaming { self.status = .connecting }
                         self.adopted = false
+                        // A plain pending connect survives the app being paused; a half-done one doesn't.
+                        if self.wantsConnection, state != .connecting, state != .idle { self.stayAwake() }
                         // A pending connect can hang forever (seen after a background relaunch:
                         // stuck on "Connecting…" for minutes while a fresh connect took <1 s).
                         // If the library makes no progress, cancel and re-issue it.
@@ -540,6 +602,7 @@ final class BandManager {
         sample.orientationChange = bucket.turn
         context.insert(sample)
         try? context.save()
+        armStoppedAlert()
 
         // Raise the max-HR estimate when a believable higher value is recorded.
         let peak = sample.maxHR
@@ -547,6 +610,12 @@ final class BandManager {
         if peak > seen, peak <= 220, avg > 0.8 * Double(peak) {
             UserDefaults.standard.set(peak, forKey: Settings.maxHRSeenKey)
         }
+    }
+
+    /// Pushes back the "stopped recording" alert; it only fires if nothing pushes it back again.
+    private func armStoppedAlert() {
+        chargingWhenArmed = isCharging
+        Reminders.shared.recording(charging: chargingWhenArmed)
     }
 
     // MARK: Alarm

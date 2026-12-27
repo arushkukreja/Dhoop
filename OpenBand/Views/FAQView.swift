@@ -13,7 +13,7 @@ enum FAQ {
             FAQEntry(id: Metric.readiness.rawValue, question: "What is Readiness?",
                      answer: "How ready your body is today, 1–99. It compares last night's HRV, resting heart rate, breathing rate and sleep with your own last 30 nights, with HRV counting most. It needs 4 recorded nights to start."),
             FAQEntry(id: Metric.hrv.rawValue, question: "What is HRV?",
-                     answer: "Heart-rate variability: how much the gap between heartbeats changes. Dhoop measures it (RMSSD) for each calm minute and shows the average over your last full day. Above your own average usually means you've recovered well. Compare it only with yourself; normal ranges differ a lot between people."),
+                     answer: "Heart-rate variability: how much the gap between heartbeats changes. Dhoop measures it (RMSSD) for each calm minute and shows the average over your last full day. Minutes with movement or missed beats are left out, because they read far too high. Above your own average usually means you've recovered well. Compare it only with yourself; normal ranges differ a lot between people."),
             FAQEntry(id: "hrvToday", question: "What is HRV today?",
                      answer: "One average for the day so far, from the minutes you were sitting or lying still. Daytime HRV runs lower than overnight HRV, so compare it with other days, not with last night."),
             FAQEntry(id: Metric.restingHR.rawValue, question: "What is resting heart rate?",

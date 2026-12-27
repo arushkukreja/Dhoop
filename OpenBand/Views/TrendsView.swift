@@ -50,7 +50,7 @@ struct TrendsView: View {
                      sentence: sentence(avg: avg, count: points.count))
                     .padding(.top, -4)
 
-                TrendChart(metric: metric, points: points)
+                TrendChart(metric: metric, points: points, range: range)
                     .padding(.top, 8)
 
                 SectionBlock(title: "Other metrics") {

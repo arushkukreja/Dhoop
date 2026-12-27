@@ -37,7 +37,9 @@ enum Info {
 /// gap (app killed, strap out of range) is visible the same day instead of days later.
 private struct RecordingGapBanner: View {
     @Environment(BandManager.self) private var band
-    let lastData: Date?
+    let lastMinute: Date?
+    // Read here, not in TodayView: it changes with every heartbeat and would redraw the whole screen.
+    private var lastData: Date? { [band.lastSampleAt, lastMinute].compactMap { $0 }.max() }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -60,8 +62,9 @@ private struct RecordingGapBanner: View {
     }
 }
 
+/// Don't read live values from BandManager here: they change every second, and this screen's numbers
+/// take real work. Small views that need them (status, banner, heart-rate panel) read them themselves.
 struct TodayView: View {
-    @Environment(BandManager.self) private var band
     @Query private var minutes: [MinuteSample]
     @Query(sort: \DaySummary.day) private var days: [DaySummary]
     @AppStorage(Settings.ageKey) private var age = 0
@@ -81,7 +84,9 @@ struct TodayView: View {
         let todayStart = Calendar.current.startOfDay(for: .now)
         let previous = days.filter { $0.day < todayStart }
         let maxHR = Settings.maxHR(age: age, seen: maxSeen, override: maxOverride)
-        let today = Analysis.summary(for: .now, minutes: minutes, previous: previous, maxHR: maxHR, baselineNeed: baselineNeed)
+        let usualHR = Analysis.usualSleepHR(previous)
+        let lastNight = Analysis.sleep(endingOn: .now, minutes: minutes, usualHR: usualHR)
+        let today = Analysis.summary(for: .now, minutes: minutes, previous: previous, maxHR: maxHR, baselineNeed: baselineNeed, night: .some(lastNight))
         let base = Baseline(previous)
         let todayMinutes = minutes.filter { $0.start >= todayStart }
         let stress = Analysis.stress(recent: todayMinutes, restingHR: today.restingHR ?? base.restingHR, nightHRV: today.nightRMSSD ?? base.hrv)
@@ -94,8 +99,6 @@ struct TodayView: View {
         let manualSleep = Settings.sleepOverride(for: .now) != nil
         let week = Array(previous.suffix(6)) + [today]
         let target = Analysis.effortTarget(readiness: today.readiness)
-        let usualHR = Analysis.usualSleepHR(previous)
-        let lastNight = Analysis.sleep(endingOn: .now, minutes: minutes, usualHR: usualHR)
         let naps = Settings.naps(lastDays: 1) // yesterday too, for one that ran past midnight
         let ruledOut = Settings.naps + Settings.dismissedNaps
         let possibleNaps = Analysis.possibleNaps(on: .now, minutes: todayMinutes, usualHR: usualHR, night: lastNight)
@@ -106,7 +109,7 @@ struct TodayView: View {
             Page(title: "Today", subtitle: Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide))) {
                 StatusCluster()
             } content: {
-                RecordingGapBanner(lastData: [band.lastSampleAt, minutes.last?.start].compactMap { $0 }.max())
+                RecordingGapBanner(lastMinute: minutes.last?.start)
 
                 Hero(label: "Readiness", value: today.readiness.map(String.init) ?? "—",
                      unit: today.readiness == nil ? nil : "%",
@@ -166,7 +169,7 @@ struct TodayView: View {
                 .buttonStyle(.plain)
 
                 SectionBlock(title: "Heart rate") {
-                    HeartTodayPanel(minutes: todayMinutes, live: band.status == .streaming)
+                    HeartTodayPanel(minutes: todayMinutes)
                 }
 
                 EffortSections(minutes: todayMinutes, maxHR: maxHR)
@@ -290,8 +293,8 @@ private struct LiveDot: View {
 
 /// Today's heart rate. Gaps are times the strap wasn't connected.
 private struct HeartTodayPanel: View {
+    @Environment(BandManager.self) private var band
     let minutes: [MinuteSample]
-    let live: Bool
     /// The minute under the finger while scrubbing; nil (no dot) otherwise.
     @State private var selected: MinuteSample?
 
@@ -312,7 +315,7 @@ private struct HeartTodayPanel: View {
         let start = Calendar.current.startOfDay(for: .now)
         let end = start.addingTimeInterval(24 * 3600)
 
-        ChartPanel(caption: live ? "Live" : "Today",
+        ChartPanel(caption: band.status == .streaming ? "Live" : "Today",
                    detail: selected.map { "\(Int($0.avgHR.rounded())) bpm · \(Format.time($0.start))" }
                        ?? low.flatMap { l in high.map { "\(l) – \($0) bpm" } }) {
             if minutes.count < 2 {

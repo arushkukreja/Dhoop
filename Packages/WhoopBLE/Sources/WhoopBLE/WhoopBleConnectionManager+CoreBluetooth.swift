@@ -37,11 +37,28 @@ extension WhoopBleConnectionManager {
         }
     }
 
+    /// Bluetooth was switched off or restarted. iOS drops every connection without a disconnect
+    /// callback, so settle the session here and reconnect to the same strap once it is back on.
+    func handleBluetoothLost() {
+        guard let peripheral = connectedPeripheral else { return }
+        let id = peripheral.identifier
+        recordConnectionEvent("disconnected", peripheralId: id.uuidString, reason: "bluetooth_lost")
+        wasStreaming = wasStreaming || state == .streaming
+        cleanup()
+        publishDisconnection(peripheralId: id.uuidString, error: nil)
+        finishConnect(.failure(.disconnected(nil)))
+        if autoReconnect { pendingResumeId = id }
+    }
+
     func handleRestoredPeripheral(_ peripheral: any WhoopBlePeripheralConnection) {
         setConnectedPeripheral(peripheral)
         peripheral.delegate = bleDelegate
         autoReconnect = true
         wasStreaming = true
+
+        // iOS restores the strap before Bluetooth is ready, and requests made then are lost.
+        // Staying idle lets handleCentralManagerPoweredOn start the handshake.
+        guard centralManager?.state == .poweredOn else { return }
 
         if peripheral.state == .connected {
             setState(.discoveringServices)
@@ -352,8 +369,8 @@ extension WhoopBleConnectionManager {
     /// completes whenever the strap comes into range. When it becomes ready the client restarts
     /// the realtime stream (the same path a restored or auto-reconnected session takes).
     func resumeConnection(peripheralId: UUID) {
-        let manager = ensureCentralManager()
         bleQueue.async {
+            let manager = self.ensureCentralManager()
             guard self.connectedPeripheral == nil, self.state == .idle else { return }
             self.autoReconnect = true
             self.wasStreaming = true

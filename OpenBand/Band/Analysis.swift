@@ -7,7 +7,7 @@ import SwiftData
 /// overnight HRV, respiratory rate, sleep need / performance / efficiency / consistency,
 /// disturbances, strain 0–21, heart-rate zones 0–5). The formulas are OpenBand's own.
 enum Analysis {
-    static let summaryVersion = 6
+    static let summaryVersion = 7
 
     // MARK: Motion state
 
@@ -52,10 +52,13 @@ enum Analysis {
 
     /// Heart rate with short spikes removed: the median of the minutes within 7 either side.
     private static func smoothedHR(_ minutes: [MinuteSample]) -> [Double] {
-        minutes.indices.map { i in
-            let near = minutes[max(0, i - 7)...min(minutes.count - 1, i + 7)]
-                .filter { abs($0.start.timeIntervalSince(minutes[i].start)) <= 7 * 60 }
-            return percentile(near.map(\.avgHR), 0.5)
+        // Read each stored value once: SwiftData properties are slow to read thousands of times.
+        let times = minutes.map(\.start.timeIntervalSinceReferenceDate)
+        let rates = minutes.map(\.avgHR)
+        return rates.indices.map { i in
+            var near: [Double] = []
+            for j in max(0, i - 7)...min(rates.count - 1, i + 7) where abs(times[j] - times[i]) <= 7 * 60 { near.append(rates[j]) }
+            return percentile(near, 0.5)
         }
     }
 
@@ -385,11 +388,12 @@ enum Analysis {
 
     /// Everything for one day: the night that ended on it plus the day's effort.
     /// `previous` holds earlier summaries, oldest first, used for baselines.
-    static func summary(for day: Date, minutes all: [MinuteSample], previous: [DaySummary], maxHR: Int, baselineNeed: Int) -> DaySummary {
+    /// Pass `night` when that day's sleep has already been worked out, so it isn't done twice.
+    static func summary(for day: Date, minutes all: [MinuteSample], previous: [DaySummary], maxHR: Int, baselineNeed: Int, night: Sleep?? = nil) -> DaySummary {
         let start = Calendar.current.startOfDay(for: day)
         let end = start.addingTimeInterval(86_400)
         let dayMinutes = all.filter { $0.start >= start && $0.start < end }
-        let sleep = sleep(endingOn: day, minutes: all, usualHR: usualSleepHR(previous))
+        let sleep = night ?? sleep(endingOn: day, minutes: all, usualHR: usualSleepHR(previous))
         let zones = zones(dayMinutes, maxHR: maxHR)
         let s = DaySummary(
             day: start,
@@ -397,7 +401,7 @@ enum Analysis {
             restingHR: sleep?.restingHR,
             sleepMinutes: sleep?.asleepMinutes,
             stillPercent: sleep?.stillPercent,
-            nightRMSSD: end <= .now && dayMinutes.count >= 480 ? averageHRV(dayMinutes)?.value : nil, // a full, well-recorded day
+            nightRMSSD: end <= .now && dayMinutes.count >= 480 ? averageHRV(dayMinutes, minimum: 60)?.value : nil, // a full, well-recorded day
             effort: Int((zones.effort / 21 * 100).rounded())
         )
         s.version = summaryVersion
@@ -414,6 +418,8 @@ enum Analysis {
             s.sleepEnd = sleep.end
         }
         s.sleepNeedMinutes = sleepNeed(baseline: baselineNeed, previous: previous.last).total
+        // A finished day with no night recorded has nothing of its own to score.
+        guard sleep != nil || end > .now else { return s }
         // HRV from the most recent full day within the last 3 days.
         let hrvDay = previous.last { $0.nightRMSSD != nil && start.timeIntervalSince($0.day) <= 3 * 86_400 }
         s.readiness = readiness(hrv: hrvDay?.nightRMSSD, restingHR: sleep?.restingHR, respiratoryRate: sleep?.respiratoryRate,
@@ -482,10 +488,23 @@ extension Analysis {
     /// A minute calm enough to judge heart rate and HRV by: little movement and little turning.
     static func isCalm(_ m: MinuteSample) -> Bool { (m.activity ?? 0) < 120 && (m.orientationChange ?? 0) < 90 }
 
-    /// One HRV number for a stretch of time: the average of each calm minute's RMSSD, recomputed from
-    /// the stored beat intervals with the current artefact filter. Needs at least 10 usable minutes.
+    /// RMSSD of a minute whose beats came through nearly complete, else nil. Movement makes the strap
+    /// miss or misplace beats, which reads as a very high HRV (about 100 ms by day against 35 asleep),
+    /// so at least 80% of the expected beats must arrive and 95% of those must pass the artefact filter.
+    static func reliableRMSSD(_ m: MinuteSample) -> Double? {
+        guard isCalm(m) else { return nil }
+        let raw = m.intervals
+        guard raw.count >= 20, Double(raw.count) >= 0.8 * m.avgHR else { return nil }
+        let clean = HRVMath.clean(raw)
+        guard clean.count >= 20, Double(clean.count) >= 0.95 * Double(raw.count),
+              let r = HRVMath.rmssd(clean), r < 250 else { return nil }
+        return r
+    }
+
+    /// One HRV number for a stretch of time: the average RMSSD of its calm, cleanly recorded minutes,
+    /// worked out from the stored beat intervals. Needs at least 10 usable minutes.
     static func averageHRV(_ minutes: [MinuteSample], minimum: Int = 10) -> (value: Double, minutes: Int)? {
-        let r = minutes.filter(isCalm).compactMap { HRVMath.minuteRMSSD($0.intervals) }
+        let r = minutes.compactMap(reliableRMSSD)
         guard r.count >= minimum else { return nil }
         return (r.reduce(0, +) / Double(r.count), r.count)
     }
@@ -509,7 +528,7 @@ extension Analysis {
         guard calm.count >= 3 else { return nil }
         let hr = calm.map(\.avgHR).reduce(0, +) / Double(calm.count)
         var z = (hr - restingHR - 8) / 12
-        let rmssds = calm.compactMap(\.rmssd).filter { $0 > 0 }
+        let rmssds = calm.compactMap(reliableRMSSD).filter { $0 > 0 }
         if let nightHRV = nightHRV ?? dayHRV(recent)?.value, !rmssds.isEmpty {
             let r = exp(rmssds.map { log($0) }.reduce(0, +) / Double(rmssds.count))
             z += -log(r / nightHRV) / 0.5

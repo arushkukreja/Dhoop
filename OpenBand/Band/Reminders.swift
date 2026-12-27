@@ -31,6 +31,41 @@ final class Reminders: NSObject {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
+    // MARK: Stopped recording
+
+    private static let stoppedID = "stopped-recording"
+    private var stoppedArmed: (at: Date, charging: Bool)?
+
+    /// Call for every recorded minute. Keeps one alert scheduled a little over 30 minutes ahead and
+    /// moves it along while data arrives. iOS holds the alert, so it still arrives if Dhoop was closed.
+    func recording(charging: Bool, now: Date = .now) {
+        guard Self.shouldRearm(last: stoppedArmed, charging: charging, now: now) else { return }
+        stoppedArmed = (now, charging)
+        let content = UNMutableNotificationContent()
+        content.title = "Dhoop stopped recording"
+        content.body = charging
+            ? "No heart rate since your strap went on the charger. Put it back on and open Dhoop."
+            : "No heart rate for about 30 minutes. If you're wearing your strap, open Dhoop to reconnect."
+        content.sound = .default
+        center.removeDeliveredNotifications(withIdentifiers: [Self.stoppedID])
+        center.add(UNNotificationRequest(identifier: Self.stoppedID, content: content, trigger:
+            UNTimeIntervalNotificationTrigger(timeInterval: Self.stoppedDelay(charging: charging), repeats: false)))
+    }
+
+    /// The user tapped Disconnect, so silence is expected.
+    func stoppedOnPurpose() {
+        stoppedArmed = nil
+        center.removePendingNotificationRequests(withIdentifiers: [Self.stoppedID])
+    }
+
+    /// Moved along at most every 5 minutes, so it fires 30–35 minutes after the last data.
+    nonisolated static func shouldRearm(last: (at: Date, charging: Bool)?, charging: Bool, now: Date) -> Bool {
+        guard let last else { return true }
+        return last.charging != charging || now.timeIntervalSince(last.at) >= 5 * 60 || now < last.at
+    }
+
+    nonisolated static func stoppedDelay(charging: Bool) -> TimeInterval { charging ? 3 * 3600 : 35 * 60 }
+
     // MARK: Battery
 
     /// One alert each at 20, 10 and 5%, again after the strap has been charged.

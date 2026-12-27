@@ -368,6 +368,8 @@ final class WhoopBleConnectionManager {
         } else if state == .scanning {
             setState(.idle)
             finishFind(reason: "bluetooth_unavailable", scan: WhoopBleScanDiagnostics())
+        } else if updatedState != .unknown {
+            handleBluetoothLost()
         }
     }
 

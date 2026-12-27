@@ -1,9 +1,13 @@
+import BackgroundTasks
 import SwiftData
 import SwiftUI
 
 @main
 struct OpenBandApp: App {
     @State private var band: BandManager
+    @Environment(\.scenePhase) private var scenePhase
+    /// Also listed in Config/Info.plist.
+    nonisolated static let checkID = "local.openband.app.check"
     let container: ModelContainer
 
     init() {
@@ -42,6 +46,21 @@ struct OpenBandApp: App {
                 .tint(Theme.accent)
         }
         .modelContainer(container)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { band.reconnectIfSilent() }
+            if phase == .background { Self.scheduleCheck() }
+        }
+        // iOS wakes the app now and then, even after closing it, to check the strap is still recording.
+        .backgroundTask(.appRefresh(Self.checkID)) {
+            Self.scheduleCheck()
+            await band.backgroundCheck()
+        }
+    }
+
+    nonisolated static func scheduleCheck() {
+        let request = BGAppRefreshTaskRequest(identifier: checkID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do { try BGTaskScheduler.shared.submit(request) } catch { print("[check] not scheduled: \(error)") }
     }
 }
 

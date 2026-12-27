@@ -15,13 +15,6 @@ enum HRVMath {
         return result
     }
 
-    /// RMSSD of one minute of beats after cleaning, or nil unless at least 20 clean beats remain.
-    static func minuteRMSSD(_ intervals: [Double]) -> Double? {
-        let c = clean(intervals)
-        guard c.count >= 20, let r = rmssd(c), r < 250 else { return nil }
-        return r
-    }
-
     /// Root mean square of successive differences, in ms.
     static func rmssd(_ rr: [Double]) -> Double? {
         guard rr.count >= 10 else { return nil }
